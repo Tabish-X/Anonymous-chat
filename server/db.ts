@@ -1,6 +1,18 @@
-import { eq } from "drizzle-orm";
+import { eq, and, isNull, desc, sql, gte } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
-import { InsertUser, users } from "../drizzle/schema";
+import { getTableColumns } from "drizzle-orm";
+import {
+  InsertUser,
+  users,
+  inviteCodes,
+  posts,
+  comments,
+  postVotes,
+  commentVotes,
+  rateLimitLog,
+  InsertPost,
+  InsertComment,
+} from "../drizzle/schema";
 import { ENV } from './_core/env';
 
 let _db: ReturnType<typeof drizzle> | null = null;
@@ -89,4 +101,246 @@ export async function getUserByOpenId(openId: string) {
   return result.length > 0 ? result[0] : undefined;
 }
 
-// TODO: add feature queries here as your schema grows.
+// Invite code queries
+export async function validateInviteCode(code: string) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .select()
+    .from(inviteCodes)
+    .where(and(eq(inviteCodes.code, code), isNull(inviteCodes.revokedAt)))
+    .limit(1);
+  return result.length > 0 ? result[0] : null;
+}
+
+export async function incrementInviteCodeUsage(codeId: number) {
+  const db = await getDb();
+  if (!db) return;
+  await db
+    .update(inviteCodes)
+    .set({ usageCount: sql`${inviteCodes.usageCount} + 1` })
+    .where(eq(inviteCodes.id, codeId));
+}
+
+export async function getAllInviteCodes() {
+  const db = await getDb();
+  if (!db) return [];
+  return await db.select().from(inviteCodes);
+}
+
+export async function createInviteCode(code: string, createdBy: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db.insert(inviteCodes).values({ code, createdBy });
+  return result;
+}
+
+export async function revokeInviteCode(codeId: number) {
+  const db = await getDb();
+  if (!db) return;
+  await db
+    .update(inviteCodes)
+    .set({ revokedAt: new Date() })
+    .where(eq(inviteCodes.id, codeId));
+}
+
+// Post queries
+export async function createPost(post: InsertPost) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db.insert(posts).values(post);
+  return result;
+}
+
+export async function getPostById(postId: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .select()
+    .from(posts)
+    .where(and(eq(posts.id, postId), isNull(posts.deletedAt)))
+    .limit(1);
+  return result.length > 0 ? result[0] : null;
+}
+
+export async function getPostsWithScores(
+  sortBy: "hot" | "new" | "top",
+  limit: number,
+  offset: number
+) {
+  const db = await getDb();
+  if (!db) return [];
+  
+  let baseQuery = db
+    .select()
+    .from(posts)
+    .where(isNull(posts.deletedAt));
+
+  let query;
+  if (sortBy === "hot") {
+    query = baseQuery
+      .orderBy(
+        desc(sql`${posts.score} + (DATEDIFF(NOW(), ${posts.createdAt}) * -0.1)`),
+        desc(posts.createdAt)
+      )
+      .limit(limit)
+      .offset(offset);
+  } else if (sortBy === "new") {
+    query = baseQuery
+      .orderBy(desc(posts.createdAt))
+      .limit(limit)
+      .offset(offset);
+  } else if (sortBy === "top") {
+    query = baseQuery
+      .orderBy(desc(posts.score))
+      .limit(limit)
+      .offset(offset);
+  } else {
+    query = baseQuery.limit(limit).offset(offset);
+  }
+
+  return await query;
+}
+
+export async function deletePost(postId: number) {
+  const db = await getDb();
+  if (!db) return;
+  await db
+    .update(posts)
+    .set({ deletedAt: new Date() })
+    .where(eq(posts.id, postId));
+}
+
+// Comment queries
+export async function createComment(comment: InsertComment) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db.insert(comments).values(comment);
+  return result;
+}
+
+export async function getCommentsByPostId(postId: number) {
+  const db = await getDb();
+  if (!db) return [];
+  return await db
+    .select()
+    .from(comments)
+    .where(and(eq(comments.postId, postId), isNull(comments.deletedAt)))
+    .orderBy(desc(comments.createdAt));
+}
+
+export async function getCommentById(commentId: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .select()
+    .from(comments)
+    .where(and(eq(comments.id, commentId), isNull(comments.deletedAt)))
+    .limit(1);
+  return result.length > 0 ? result[0] : null;
+}
+
+export async function deleteComment(commentId: number) {
+  const db = await getDb();
+  if (!db) return;
+  await db
+    .update(comments)
+    .set({ deletedAt: new Date() })
+    .where(eq(comments.id, commentId));
+}
+
+// Vote queries
+export async function getPostVote(postId: number, userId: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .select()
+    .from(postVotes)
+    .where(and(eq(postVotes.postId, postId), eq(postVotes.userId, userId)))
+    .limit(1);
+  return result.length > 0 ? result[0] : null;
+}
+
+export async function upsertPostVote(
+  postId: number,
+  userId: number,
+  value: number
+) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .insert(postVotes)
+    .values({ postId, userId, value })
+    .onDuplicateKeyUpdate({
+      set: { value, updatedAt: new Date() },
+    });
+  return result;
+}
+
+export async function getCommentVote(commentId: number, userId: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .select()
+    .from(commentVotes)
+    .where(and(eq(commentVotes.commentId, commentId), eq(commentVotes.userId, userId)))
+    .limit(1);
+  return result.length > 0 ? result[0] : null;
+}
+
+export async function upsertCommentVote(
+  commentId: number,
+  userId: number,
+  value: number
+) {
+  const db = await getDb();
+  if (!db) return null;
+  const result = await db
+    .insert(commentVotes)
+    .values({ commentId, userId, value })
+    .onDuplicateKeyUpdate({
+      set: { value, updatedAt: new Date() },
+    });
+  return result;
+}
+
+// Rate limiting queries
+export async function logAction(userId: number, action: string) {
+  const db = await getDb();
+  if (!db) return;
+  await db.insert(rateLimitLog).values({ userId, action });
+}
+
+export async function getRecentActions(
+  userId: number,
+  action: string,
+  withinSeconds: number
+) {
+  const db = await getDb();
+  if (!db) return [];
+  const cutoff = new Date(Date.now() - withinSeconds * 1000);
+  return await db
+    .select()
+    .from(rateLimitLog)
+    .where(
+      and(
+        eq(rateLimitLog.userId, userId),
+        eq(rateLimitLog.action, action),
+        gte(rateLimitLog.createdAt, cutoff)
+      )
+    );
+}
+
+export async function getAllUsers() {
+  const db = await getDb();
+  if (!db) return [];
+  return await db.select().from(users);
+}
+
+export async function updateUserRole(userId: number, role: "user" | "admin") {
+  const db = await getDb();
+  if (!db) return;
+  await db.update(users).set({ role }).where(eq(users.id, userId));
+}
+
+
