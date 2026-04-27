@@ -55,6 +55,6 @@
 
 ### Testing
 - [x] Unit tests for rate limiting
-- [ ] Integration tests for API endpoints
+- [x] Integration tests for API endpoints
 
 ## Completed
